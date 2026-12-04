@@ -295,6 +295,21 @@ def extract_post(page, urn, post_id):
     return data, url
 
 
+def click_or_js(locator, timeout):
+    """Click; if the page is too busy to take a real click (heavy embeds such as
+    PDF viewers stall the main thread on the Pi), fall back to a DOM click."""
+    try:
+        locator.click(timeout=timeout)
+        return True
+    except PWTimeout:
+        pass
+    try:
+        locator.evaluate("el => el.click()")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def unsave_post(page, extra_labels):
     """Open the post's '...' control menu and click Unsave. Returns True on success."""
     labels = [s.lower() for s in UNSAVE_LABELS + extra_labels]
@@ -302,23 +317,33 @@ def unsave_post(page, extra_labels):
         "button.feed-shared-control-menu__trigger, "
         "button[aria-label*='control menu' i], button[aria-label*='menú de control' i], "
         "button[aria-label*='Open control menu' i], button[aria-label*='More actions' i]").first
-    try:
-        trigger.click(timeout=5000)
-    except PWTimeout:
+    if not click_or_js(trigger, 5000):
         return False
-    page.wait_for_timeout(800)
-    items = page.locator(".artdeco-dropdown__content [role='button'], "
-                         ".artdeco-dropdown__content li, [role='menuitem']")
-    for i in range(items.count()):
-        item = items.nth(i)
-        try:
-            t = (item.inner_text(timeout=1000) or "").strip().lower()
-        except PWTimeout:
-            continue
-        if any(t.startswith(lbl) or lbl in t.split("\n")[0] for lbl in labels):
-            item.click(timeout=3000)
-            page.wait_for_timeout(1200)
-            return True
+    # Wait for the post's own menu: matching items page-wide picked up sidebar
+    # widgets, and a fixed 800 ms wait often ran before the menu had rendered.
+    menu = page.locator("[role='menu']:visible, .artdeco-dropdown__content:visible").last
+    try:
+        menu.wait_for(state="visible", timeout=10000)
+    except PWTimeout:
+        page.keyboard.press("Escape")
+        return False
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        items = menu.locator("[role='menuitem'], [role='button'], li")
+        for i in range(items.count()):
+            item = items.nth(i)
+            try:
+                if not item.is_visible():
+                    continue
+                t = (item.inner_text(timeout=1000) or "").strip().lower()
+            except PWTimeout:
+                continue
+            if any(t.startswith(lbl) or lbl in t.split("\n")[0] for lbl in labels):
+                if not click_or_js(item, 3000):
+                    break
+                page.wait_for_timeout(1200)
+                return True
+        page.wait_for_timeout(500)
     page.keyboard.press("Escape")
     return False
 
